@@ -3,25 +3,25 @@
 # NOTE on the reducer pattern: each join-via-reduce emits on EVERY input
 # (not just on completion). That keeps the journal and the in-memory
 # committed offset in lockstep — a reducer that defers emit() would lose
-# buffered partial state across a crash. The downstream agent is
+# buffered partial state across a crash. The downstream consumer is
 # responsible for deduplicating (one verdict per id, one essay per id).
 
 optimist:
   from: questions.kfmt
   group: optimist
-  agent: examples/agents/perspective optimist
+  action: examples/agents/perspective optimist
   to: take_optimist.kfmt
 
 skeptic:
   from: questions.kfmt
   group: skeptic
-  agent: examples/agents/perspective skeptic
+  action: examples/agents/perspective skeptic
   to: take_skeptic.kfmt
 
 historian:
   from: questions.kfmt
   group: historian
-  agent: examples/agents/perspective historian
+  action: examples/agents/perspective historian
   to: take_historian.kfmt
 
 tag_opt:
@@ -42,7 +42,7 @@ pair_debate:
 
 moderate:
   from: debate_pairs.kfmt
-  agent: examples/agents/moderator
+  action: examples/agents/moderator
   to: verdicts.kfmt
 
 tag_v:
@@ -63,12 +63,12 @@ pair_vh:
 
 essay:
   from: vh_combined.kfmt
-  agent: examples/agents/essayist
+  action: examples/agents/essayist
   to: drafts.kfmt
 
 judge:
   from: drafts.kfmt
-  agent: examples/agents/judge
+  action: examples/agents/judge
   to: judged.kfmt
 
 publish:

@@ -11,7 +11,7 @@
 #     unwrap: <key>             # extract key's value as raw line
 #     transform: @<awk-body>    # kv[] pre-parsed, kv_emit() helper
 #     reduce: <key> @<awk-body> # stateful; sink IS journal (auto-rehydrates)
-#     agent: <path> [args...]   # any stdin/stdout executable, rel. to PJF_HOME
+#     action: <path> [args...]  # any stdin/stdout executable, rel. to PJF_HOME
 #
 # `to:` is required. `from:` is required unless `reduce:` sources from
 # another pipeline's output (rare; usually from: is still set).
@@ -93,7 +93,7 @@ while IFS=$'\t' read -r name rest; do
       reduce)
         [ "$saw_reduce" = 1 ] && { echo "pjf-run: multiple 'reduce' in '$name'" >&2; exit 1; }
         saw_reduce=1; reduce_args=$args ;;
-      agent)     cmd+=" | $base/$args" ;;
+      action)    cmd+=" | $base/$args" ;;
       *) echo "pjf-run: unknown op '$op' in pipeline '$name'" >&2; exit 1 ;;
     esac
   done

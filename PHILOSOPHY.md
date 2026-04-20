@@ -55,7 +55,7 @@ valid source with no adapter. `wrap:` and `unwrap:` ops make the format
 boundary explicit in the topology.
 
 **Small, orthogonal primitives.** The DSL has `from`, `to`, `group`,
-`wrap`, `unwrap`, `transform`, `reduce`, `agent`. Each expresses something
+`wrap`, `unwrap`, `transform`, `reduce`, `action`. Each expresses something
 composition can't. Specialist ops (`filter`, `map`, `count`, `window_count`,
 `join_table`, `pair`, `branch`, `tee`) are rejected — they're either
 sugar over `transform`/`reduce`, or achievable via N pipelines sharing a
@@ -136,7 +136,7 @@ unwrap: <key>    # kv-line  -> value of <key>
 
 ### escape hatch
 ```
-agent: <path> [args...]
+action: <path> [args...]
 ```
 Any executable that reads and writes lines. Used for LLM calls, complex
 parsing, anything awk-awkward.

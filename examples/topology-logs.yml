@@ -4,7 +4,7 @@
 
 parse:
   from: access.log
-  agent: examples/agents/parse-weblog
+  action: examples/agents/parse-weblog
   to: access.kfmt
 
 errors:

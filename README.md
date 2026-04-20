@@ -131,7 +131,7 @@ Run it with `pjf-run topology.yml`.
 | `reduce: <key> @<awk>` | Stateful, journal-backed. `state[]`, `kv[]`, `emit()` |
 | `wrap: <key>` | Raw line → `<key>=<line>` (kv record) |
 | `unwrap: <key>` | kv record → value of `<key>` (raw line) |
-| `agent: <path> [args]` | Insert an arbitrary stdin/stdout executable |
+| `action: <path> [args]` | Insert an arbitrary stdin/stdout executable |
 
 Exactly one `from` and one `to` per pipeline. `reduce` must be the last
 op in a pipeline (if present).
@@ -186,7 +186,7 @@ and mirror-for-archive patterns. There is deliberately no `branch:` or
 ```yaml
 parse:
   from: access.log
-  agent: bin/parse-weblog
+  action: bin/parse-weblog
   to: access.kfmt
 ```
 
