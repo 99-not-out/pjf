@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Parse nginx "combined" access-log lines from stdin into kv-line records.
+# Drops lines that don't match the expected shape.
+set -eu
+
+re='^([^ ]+) - - \[([^]]+)\] "([A-Z]+) ([^ ]+) [^"]+" ([0-9]+) ([0-9]+)'
+
+while IFS= read -r line; do
+  if [[ "$line" =~ $re ]]; then
+    printf 'ip=%s\tts=%s\tmethod=%s\tpath=%s\tstatus=%s\tsize=%s\n' \
+      "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
+      "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" \
+      "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}"
+  fi
+done

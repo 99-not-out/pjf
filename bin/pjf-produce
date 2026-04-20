@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# Append stdin to a topic (one line = one record).
+# Usage: ... | pjf-produce <topic>
+set -eu
+topic=${1:?usage: pjf-produce <topic>}
+base=${PJF_HOME:-.}
+mkdir -p "$base/topics"
+# awk pass-through forces line-buffering; >> appends atomically per line.
+awk '{ print; fflush() }' >> "$base/topics/$topic"

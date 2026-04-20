@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Sanitise text for inclusion as a kv value: replace TAB and NEWLINE with
+# single spaces. Safe to pipe arbitrary text (LLM output, log lines, etc)
+# through this before assembling a kv record.
+exec tr '\t\n' '  '

@@ -1,0 +1,62 @@
+#!/usr/bin/env sh
+# Usage: pjf-consume [--tagged] [--start N] <topic> [group]
+#
+# Default: tail from offset 0 (or the group's committed offset), commit
+# offset every 5 records to offsets/<group>__<topic>.
+#
+# --tagged:  prefix each record with "__offset=<N>\t". Used by stateful
+#            pipelines so the downstream op can atomically commit
+#            (state, offset) together. Does NOT write an offset file.
+# --start N: resume from source offset N (state file is authoritative).
+set -eu
+
+tagged=0
+start_arg=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --tagged) tagged=1; shift ;;
+    --start)  start_arg=$2; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "pjf-consume: unknown flag $1" >&2; exit 2 ;;
+    *)  break ;;
+  esac
+done
+
+topic=${1:?usage: pjf-consume [--tagged] [--start N] <topic> [group]}
+group=${2:-}
+base=${PJF_HOME:-.}
+file="$base/topics/$topic"
+mkdir -p "$base/topics" "$base/offsets"
+: >> "$file"
+
+if [ -n "$start_arg" ]; then
+  start=$start_arg
+elif [ -n "$group" ] && [ "$tagged" = 0 ]; then
+  off_file="$base/offsets/${group}__${topic}"
+  start=$(cat "$off_file" 2>/dev/null || echo 0)
+else
+  start=0
+fi
+
+if [ "$tagged" = 1 ]; then
+  tail -n +$((start + 1)) -F "$file" 2>/dev/null \
+    | awk -v s="$start" '{ cur = s + NR; printf "__offset=%d\t%s\n", cur, $0; fflush("/dev/stdout") }'
+elif [ -n "$group" ]; then
+  off_file="$base/offsets/${group}__${topic}"
+  # Per-record offset commit. Ordering and flushing are both load-bearing:
+  #   1. print the record
+  #   2. fflush("/dev/stdout") — explicit target. Bare fflush() has been
+  #      observed on BSD awk to not reliably flush stdout when another
+  #      output stream is opened in the same block, producing the
+  #      "offset advanced but record missing downstream" race.
+  #   3. write + close the offset file, committing visibility.
+  tail -n +$((start + 1)) -F "$file" 2>/dev/null \
+    | awk -v s="$start" -v f="$off_file" '
+        { cur = s + NR
+          print
+          fflush("/dev/stdout")
+          printf "%d\n", cur > f; close(f)
+        }'
+else
+  exec tail -n +$((start + 1)) -F "$file" 2>/dev/null
+fi

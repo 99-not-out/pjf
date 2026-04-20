@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Consumes the debate_pairs.kfmt state-snapshot stream. Because the
+# upstream reducer emits on every input (for crash-safety), we see both
+# partial (one-side) and complete (both-side) rows; we also see the same
+# complete id potentially more than once. Skip partials; dedupe by id.
+set -eu
+export PATH="$(dirname "$0"):$(dirname "$0")/../../bin:$PATH"
+LOG=${LOG:-/tmp/agent-moderator.log}
+
+# File-based dedup — survives agent restarts within a run.
+seen_dir=${PJF_HOME:-.}/state/moderator-seen
+mkdir -p "$seen_dir"
+
+while IFS= read -r line; do
+  id=$(      printf '%s\n' "$line" | kv-get id)
+  question=$(printf '%s\n' "$line" | kv-get question)
+  opt=$(     printf '%s\n' "$line" | kv-get opt_take)
+  skep=$(    printf '%s\n' "$line" | kv-get skep_take)
+  [ -n "$id" ] && [ -n "$opt" ] && [ -n "$skep" ] || continue
+  marker="$seen_dir/$id"
+  [ -e "$marker" ] && continue
+  : > "$marker"
+  printf '[moderator %s] judging %s\n' "$(date +%H:%M:%S)" "$id" >>"$LOG"
+
+  prompt="You are a debate moderator. Given a topic and two opposing takes, judge which made the stronger case and briefly explain. 2-3 sentences.
+
+Topic: $question
+Optimist: $opt
+Skeptic: $skep"
+
+  result=$(printf '%s' "$prompt" | _llm-call) \
+    || { echo "[moderator] API fail on $id" >>"$LOG"; rm -f "$marker"; continue; }
+
+  verdict=$(printf '%s\n' "$result" | kv-get text)
+  it=$(     printf '%s\n' "$result" | kv-get tokens_in)
+  ot=$(     printf '%s\n' "$result" | kv-get tokens_out)
+
+  printf 'id=%s\tquestion=%s\tverdict=%s\tagent=moderator\ttokens_in=%s\ttokens_out=%s\n' \
+    "$id" "$(printf '%s' "$question" | kv-strip)" \
+    "$(printf '%s' "$verdict" | kv-strip)" "$it" "$ot"
+done

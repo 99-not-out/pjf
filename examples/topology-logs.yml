@@ -1,0 +1,30 @@
+# Raw access log → parsed kv-lines → fan-out to filters + reduces.
+# `transform: @body` replaces the old filter/map. `reduce: key @body`
+# replaces the old count. One primitive each, composed via awk.
+
+parse:
+  from: access.log
+  agent: examples/agents/parse-weblog
+  to: access.kfmt
+
+errors:
+  from: access.kfmt
+  group: errors
+  transform: '@if ((kv["status"] + 0) >= 400) kv_emit()'
+  to: errors.kfmt
+
+slow:
+  from: access.kfmt
+  group: slow
+  transform: '@if ((kv["size"] + 0) >= 10000) kv_emit()'
+  to: slow.kfmt
+
+count_status:
+  from: access.kfmt
+  reduce: status @{ state["count"] = (state["count"] + 0) + 1; emit() }
+  to: counts_by_status.kfmt
+
+count_ip:
+  from: access.kfmt
+  reduce: ip @{ state["count"] = (state["count"] + 0) + 1; emit() }
+  to: counts_by_ip.kfmt

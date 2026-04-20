@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+# Remove a kv-line field. Non-kv fields pass through.
+# Usage: kv-drop <key>
+set -eu
+key=${1:?usage: kv-drop <key>}
+exec awk -v k="$key" '
+  BEGIN { FS = OFS = "\t" }
+  {
+    out = ""
+    for (i = 1; i <= NF; i++) {
+      eq = index($i, "=")
+      if (eq > 0 && substr($i, 1, eq-1) == k) continue
+      out = out (out == "" ? "" : OFS) $i
+    }
+    print out; fflush()
+  }
+'

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Call Claude with a prompt read from stdin. Emits a SINGLE kv-line on stdout:
+#   text=<reply-with-tabs-and-newlines-stripped>\ttokens_in=<N>\ttokens_out=<N>
+# Env: ANTHROPIC_API_KEY, MODEL (default claude-haiku-4-5-20251001).
+# If PJF_MOCK=1, returns a canned response without hitting the API.
+set -eu
+
+MODEL=${MODEL:-claude-haiku-4-5-20251001}
+prompt=$(cat)
+
+if [ "${PJF_MOCK:-0}" = 1 ]; then
+  text="[mock reply to] ${prompt:0:60}"
+  printf 'text=%s\ttokens_in=10\ttokens_out=5\n' "$(printf '%s' "$text" | tr '\t\n' '  ')"
+  exit 0
+fi
+
+: "${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY required (or set PJF_MOCK=1)}"
+
+resp=$(curl -sS https://api.anthropic.com/v1/messages \
+  --max-time 60 \
+  -H "x-api-key: $ANTHROPIC_API_KEY" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "content-type: application/json" \
+  -d "$(jq -n --arg m "$MODEL" --arg p "$prompt" '{
+         model: $m, max_tokens: 512,
+         messages: [{role:"user", content: $p}]
+       }')")
+
+text=$(jq -r '.content[0].text'     <<<"$resp" | tr '\t\n' '  ')
+it=$(jq   -r '.usage.input_tokens'  <<<"$resp")
+ot=$(jq   -r '.usage.output_tokens' <<<"$resp")
+
+printf 'text=%s\ttokens_in=%s\ttokens_out=%s\n' "$text" "$it" "$ot"

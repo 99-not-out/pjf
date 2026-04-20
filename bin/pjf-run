@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# pjf-run <topology.yml>
+#
+# Minimal DSL — composition over specialism.
+#
+#   pipeline_name:
+#     from: <topic-file>
+#     to:   <topic-file>
+#     group: <name>             # optional, defaults to pipeline name
+#     wrap: <key>               # raw line -> <key>=<line>
+#     unwrap: <key>             # extract key's value as raw line
+#     transform: @<awk-body>    # kv[] pre-parsed, kv_emit() helper
+#     reduce: <key> @<awk-body> # stateful; sink IS journal (auto-rehydrates)
+#     agent: <path> [args...]   # any stdin/stdout executable, rel. to PJF_HOME
+#
+# `to:` is required. `from:` is required unless `reduce:` sources from
+# another pipeline's output (rare; usually from: is still set).
+#
+# When a pipeline has `reduce:`, the sink file is treated as an append
+# journal. On startup, the runner scans the journal for the highest
+# __offset and resumes the consumer from there.
+set -eu
+
+topo=${1:?usage: pjf-run <topology.yml>}
+base=${PJF_HOME:-$PWD}
+export PJF_HOME="$base"
+export PATH="$base/bin:$PATH"
+
+parsed=$(awk '
+  function flush(   ) { if (name != "") print name "\t" steps }
+  /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+  /^[^[:space:]].*:[[:space:]]*$/ {
+    flush(); name = $1; sub(/:$/, "", name); steps = ""; next
+  }
+  /^[[:space:]]+[^[:space:]]+:/ {
+    line = $0; sub(/^[[:space:]]+/, "", line)
+    colon = index(line, ":")
+    key = substr(line, 1, colon - 1)
+    val = substr(line, colon + 1)
+    sub(/^[[:space:]]+/, "", val); sub(/[[:space:]]+$/, "", val)
+    if (val ~ /^".*"$/) {
+      val = substr(val, 2, length(val) - 2)
+      # YAML double-quoted escapes: process \" and \\ so awk bodies like
+      # `"@kv[\"x\"] = \"y\""` survive intact.
+      gsub(/\\"/, "\"", val)
+      gsub(/\\\\/, "\\", val)
+    } else if (val ~ /^\x27.*\x27$/) {
+      # YAML single-quoted: doubled quotes collapse to one.
+      val = substr(val, 2, length(val) - 2)
+      gsub(/\x27\x27/, "\x27", val)
+    }
+    steps = steps (steps == "" ? "" : "\t") key "|" val
+  }
+  END { flush() }
+' "$topo")
+
+# Job control on — each `&` creates a new process group so we can kill a
+# whole pipeline (bash -c + awks + tails) atomically via kill -- -$pgid.
+set -m
+
+pids=()
+cleanup() {
+  for p in "${pids[@]-}"; do kill -TERM -- "-$p" 2>/dev/null || true; done
+  sleep 0.2
+  for p in "${pids[@]-}"; do kill -KILL -- "-$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+while IFS=$'\t' read -r name rest; do
+  [ -z "$name" ] && continue
+  IFS=$'\t' read -ra steps_arr <<< "$rest"
+
+  cmd=""; from_topic=""; to_topic=""; group=$name; reduce_args=""
+  saw_reduce=0
+  for step in "${steps_arr[@]}"; do
+    op=${step%%|*}; args=${step#*|}
+    # Reduce is terminal — nothing may come after it in a pipeline, or the
+    # "reduce output = journal row" invariant breaks.
+    if [ "$saw_reduce" = 1 ]; then
+      case "$op" in
+        to|group|reduce) ;;  # trailing metadata is fine; multi-reduce handled below
+        *) echo "pjf-run: op '$op' cannot follow 'reduce' in pipeline '$name'" >&2; exit 1 ;;
+      esac
+    fi
+    case "$op" in
+      from)      from_topic=$args ;;
+      to)        to_topic=$args ;;
+      group)     group=$args ;;
+      wrap)      cmd+=" | pjf-wrap $args" ;;
+      unwrap)    cmd+=" | pjf-unwrap $args" ;;
+      transform) cmd+=" | pjf-transform $(printf '%q' "$args")" ;;
+      reduce)
+        [ "$saw_reduce" = 1 ] && { echo "pjf-run: multiple 'reduce' in '$name'" >&2; exit 1; }
+        saw_reduce=1; reduce_args=$args ;;
+      agent)     cmd+=" | $base/$args" ;;
+      *) echo "pjf-run: unknown op '$op' in pipeline '$name'" >&2; exit 1 ;;
+    esac
+  done
+
+  [ -z "$to_topic" ]   && { echo "pjf-run: '$name' needs 'to'"   >&2; exit 1; }
+  [ -z "$from_topic" ] && { echo "pjf-run: '$name' needs 'from'" >&2; exit 1; }
+
+  if [ -n "$reduce_args" ]; then
+    journal="$base/topics/$to_topic"
+    mkdir -p "$(dirname "$journal")"
+    : >> "$journal"
+    # Only accept __offset from structurally-complete rows. A stray
+    # __offset=99 or torn trailing line must not advance our resume point.
+    reduce_key_tmp=${reduce_args%% *}
+    start_offset=$(awk -v kf="$reduce_key_tmp" '
+      BEGIN { FS = "\t" }
+      {
+        if (NF < 2) next
+        if (index($1, "__offset=") != 1) next
+        rest = substr($1, 10)
+        if (rest !~ /^[0-9]+$/) next
+        if (index($2, kf "=") != 1) next
+        for (i = 1; i <= NF; i++) if (index($i, "=") == 0) next
+        o = rest + 0
+        if (o > max) max = o
+      }
+      END { print max+0 }
+    ' "$journal")
+    consume="pjf-consume --tagged --start $start_offset $from_topic"
+    reduce_key=${reduce_args%% *}
+    reduce_body=${reduce_args#* }
+    cmd+=" | pjf-reduce $reduce_key $(printf '%q' "$reduce_body") $(printf '%q' "$journal")"
+  else
+    consume="pjf-consume $from_topic $group"
+  fi
+
+  full="$consume$cmd | pjf-produce $to_topic"
+  printf '[%s] %s\n' "$name" "$full" >&2
+  bash -c "$full" &
+  pids+=($!)
+done <<< "$parsed"
+
+wait

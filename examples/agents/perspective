@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Parametrised perspective agent: reads kv-lines with {id, question},
+# emits kv-lines with {id, question, perspective, take, agent, tokens_*}.
+# Usage (in topology): agent: examples/agents/perspective <personality>
+set -eu
+personality=${1:?usage: perspective <optimist|skeptic|historian>}
+export PATH="$(dirname "$0"):$(dirname "$0")/../../bin:$PATH"
+LOG=${LOG:-/tmp/agent-perspective-$personality.log}
+
+case "$personality" in
+  optimist)  sys="You are an optimist. Argue for the hopeful implications of the topic. 1-2 sentences, direct." ;;
+  skeptic)   sys="You are a skeptic. Argue for doubts or concerns about the topic. 1-2 sentences, direct." ;;
+  historian) sys="You are a historian. Give concise historical context or analogy. 1-2 sentences." ;;
+  *) echo "unknown personality: $personality" >&2; exit 1 ;;
+esac
+
+while IFS= read -r line; do
+  id=$(      printf '%s\n' "$line" | kv-get id)
+  question=$(printf '%s\n' "$line" | kv-get question)
+  printf '[%s %s] processing %s\n' "$personality" "$(date +%H:%M:%S)" "$id" >>"$LOG"
+
+  prompt="$sys
+
+Topic: $question"
+
+  result=$(printf '%s' "$prompt" | _llm-call) \
+    || { echo "[$personality] API fail on $id" >>"$LOG"; continue; }
+
+  take=$(printf '%s\n' "$result" | kv-get text)
+  it=$(  printf '%s\n' "$result" | kv-get tokens_in)
+  ot=$(  printf '%s\n' "$result" | kv-get tokens_out)
+
+  printf 'id=%s\tquestion=%s\tperspective=%s\ttake=%s\tagent=%s\ttokens_in=%s\ttokens_out=%s\n' \
+    "$id" "$(printf '%s' "$question" | kv-strip)" "$personality" \
+    "$(printf '%s' "$take" | kv-strip)" "$personality" "$it" "$ot"
+done

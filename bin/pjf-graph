@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Render a pjf topology as an ASCII tree (default) or Graphviz DOT (-d).
+# Stateful pipelines (those with `reduce:`) get a `*` marker.
+set -eu
+
+mode=ascii
+if [ "${1:-}" = "-d" ]; then mode=dot; shift; fi
+topo=${1:?usage: pjf-graph [-d] <topology.yml>}
+
+exec awk -v mode="$mode" '
+  function draw_topic(t, prefix,    kids, nk, i, is_last, conn, cont, p, label) {
+    nk = split(readers[t], kids, " ")
+    for (i = 1; i <= nk; i++) {
+      p = kids[i]
+      is_last = (i == nk)
+      conn = is_last ? "└── " : "├── "
+      cont = is_last ? "    " : "│   "
+      label = "[" p "]"
+      if (p in stateful) label = label "*"
+      if (ops[p] != "") label = label "  (" ops[p] ")"
+      print prefix conn label
+      print prefix cont "└── " to[p]
+      draw_topic(to[p], prefix cont "    ")
+    }
+  }
+
+  /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+  /^[^[:space:]].*:[[:space:]]*$/ {
+    name = $1; sub(/:$/, "", name); pipes[++npipes] = name; next
+  }
+  /^[[:space:]]+[^[:space:]]+:/ {
+    line = $0; sub(/^[[:space:]]+/, "", line)
+    colon = index(line, ":")
+    key = substr(line, 1, colon - 1)
+    val = substr(line, colon + 1)
+    sub(/^[[:space:]]+/, "", val); sub(/[[:space:]]+$/, "", val)
+    if (val ~ /^".*"$/) {
+      val = substr(val, 2, length(val) - 2)
+      gsub(/\\"/, "\"", val)
+      gsub(/\\\\/, "\\", val)
+    } else if (val ~ /^\x27.*\x27$/) {
+      # single-quoted: doubled inner quotes collapse to one
+      val = substr(val, 2, length(val) - 2)
+      gsub(/\x27\x27/, "\x27", val)
+    }
+    if (key == "from") {
+      from[name] = val
+      readers[val] = readers[val] (readers[val] == "" ? "" : " ") name
+      if (!(val in seen_topic)) { seen_topic[val] = 1; topics[++ntopics] = val }
+    } else if (key == "to") {
+      to[name] = val
+      produced[val] = 1
+      if (!(val in seen_topic)) { seen_topic[val] = 1; topics[++ntopics] = val }
+    } else if (key == "reduce") {
+      stateful[name] = 1
+      ops[name] = ops[name] (ops[name] == "" ? "" : ", ") "reduce"
+    } else if (key != "group") {
+      ops[name] = ops[name] (ops[name] == "" ? "" : ", ") key
+    }
+  }
+
+  END {
+    if (mode == "dot") {
+      print "digraph pjf {"
+      print "  rankdir=LR;"
+      print "  node [fontname=\"Helvetica\"];"
+      for (i = 1; i <= ntopics; i++) {
+        t = topics[i]
+        shape = (t ~ /\.kfmt$/) ? "cylinder" : "note"
+        printf "  \"t_%s\" [label=\"%s\", shape=%s];\n", t, t, shape
+      }
+      for (i = 1; i <= npipes; i++) {
+        p = pipes[i]
+        lbl = p
+        if (p in stateful) lbl = lbl "*"
+        if (ops[p] != "") lbl = lbl "\\n(" ops[p] ")"
+        printf "  \"p_%s\" [label=\"%s\", shape=box, style=rounded];\n", p, lbl
+      }
+      for (i = 1; i <= npipes; i++) {
+        p = pipes[i]
+        if (p in from && p in to) {
+          printf "  \"t_%s\" -> \"p_%s\" -> \"t_%s\";\n", from[p], p, to[p]
+        }
+      }
+      print "}"
+      exit
+    }
+
+    for (i = 1; i <= ntopics; i++) {
+      t = topics[i]
+      if (!(t in produced) && (t in readers)) {
+        nr++; roots[nr] = t
+      }
+    }
+    for (i = 1; i <= nr; i++) {
+      print roots[i]
+      draw_topic(roots[i], "")
+      if (i < nr) print ""
+    }
+  }
+' "$topo"

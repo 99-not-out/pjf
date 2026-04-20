@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Consumes vh_combined.kfmt (state-snapshot stream). Skip partial rows
+# and dedupe by id — same contract as the moderator.
+set -eu
+export PATH="$(dirname "$0"):$(dirname "$0")/../../bin:$PATH"
+LOG=${LOG:-/tmp/agent-essayist.log}
+
+seen_dir=${PJF_HOME:-.}/state/essayist-seen
+mkdir -p "$seen_dir"
+
+while IFS= read -r line; do
+  id=$(      printf '%s\n' "$line" | kv-get id)
+  question=$(printf '%s\n' "$line" | kv-get question)
+  verdict=$( printf '%s\n' "$line" | kv-get verdict)
+  history=$( printf '%s\n' "$line" | kv-get hist_take)
+  [ -n "$id" ] && [ -n "$verdict" ] && [ -n "$history" ] || continue
+  marker="$seen_dir/$id"
+  [ -e "$marker" ] && continue
+  : > "$marker"
+  printf '[essayist %s] drafting %s\n' "$(date +%H:%M:%S)" "$id" >>"$LOG"
+
+  prompt="Write a short essay (3-4 sentences) addressing the topic, weaving in the debate verdict and historical context.
+
+Topic: $question
+Verdict: $verdict
+History: $history"
+
+  result=$(printf '%s' "$prompt" | _llm-call) \
+    || { echo "[essayist] API fail on $id" >>"$LOG"; rm -f "$marker"; continue; }
+
+  draft=$(printf '%s\n' "$result" | kv-get text)
+  it=$(   printf '%s\n' "$result" | kv-get tokens_in)
+  ot=$(   printf '%s\n' "$result" | kv-get tokens_out)
+
+  printf 'id=%s\tquestion=%s\tdraft=%s\tagent=essayist\ttokens_in=%s\ttokens_out=%s\n' \
+    "$id" "$(printf '%s' "$question" | kv-strip)" \
+    "$(printf '%s' "$draft" | kv-strip)" "$it" "$ot"
+done

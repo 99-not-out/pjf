@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+# Extract the value of a kv-line field from stdin. Prints empty line if absent.
+# Usage: kv-get <key>
+set -eu
+key=${1:?usage: kv-get <key>}
+exec awk -v k="$key" '
+  BEGIN { FS = "\t" }
+  {
+    for (i = 1; i <= NF; i++) {
+      eq = index($i, "=")
+      if (eq > 0 && substr($i, 1, eq-1) == k) {
+        print substr($i, eq+1); next
+      }
+    }
+    print ""
+  }
+'

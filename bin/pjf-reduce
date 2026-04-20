@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Generic stateful reduce over kv-lines.
+#
+# Usage: pjf-reduce <group-key> @<awk-body> [journal-path]
+#
+# For each input record:
+#   1. Parse kv fields into kv[].
+#   2. Extract the group key's value (falls back to "" if absent).
+#   3. Load state[] for this key from the in-memory accumulator.
+#   4. Run the user awk body. Available:
+#        kv[name]       current record's fields
+#        state[name]    accumulated state for this key (read/write)
+#        __off          source offset (-1 if record lacked __offset)
+#        group_val      value of the group-key field
+#        emit()         append a journal row: "__offset=<N>\t<key>=<val>\t<state>"
+#   5. Save state[] back.
+#
+# If a journal path is given, on BEGIN we scan it for last-per-key to
+# rehydrate both state and the highest committed offset. The sink and the
+# journal are the same file — pjf-produce appends downstream.
+#
+# IMPORTANT: the journal ONLY advances when the user's body calls emit().
+# The in-memory committed offset advances only inside emit() as well. So
+# a reducer that buffers partial state without emitting will LOSE that
+# state on restart — on resume, the consumer reads from the journal's
+# highest offset, and unemitted records before that point are not replayed.
+#
+# For crash-safe reducers: call emit() on every input. Downstream consumers
+# are responsible for filtering/deduplicating the stream of state snapshots.
+set -eu
+key=${1:?usage: pjf-reduce <group-key> @<awk-body> [journal]}
+raw_body=${2:?missing awk body (prefix with @)}
+journal=${3:-}
+
+case "$raw_body" in
+  @*) body=${raw_body#@} ;;
+  *)  echo "pjf-reduce: body must start with @" >&2; exit 1 ;;
+esac
+
+script='
+function emit(   s, kk) {
+  s = "__offset=" __off "\t" key_field "=" group_val
+  for (kk in state) s = s "\t" kk "=" state[kk]
+  print s
+  fflush()
+  # Committed advances ONLY here — in lockstep with the journal row we
+  # just appended. Without this discipline, in-memory committed would
+  # diverge from the journal and restart resume would skip records whose
+  # state was only in RAM.
+  if (__off > committed) committed = __off
+}
+function load_state(k,   s, n, flds, i, eq) {
+  delete state
+  if (!(k in accum)) return
+  s = accum[k]
+  n = split(s, flds, "\t")
+  for (i = 1; i <= n; i++) {
+    eq = index(flds[i], "=")
+    if (eq > 0) state[substr(flds[i],1,eq-1)] = substr(flds[i],eq+1)
+  }
+}
+function save_state(k,   out, kk) {
+  out = ""
+  for (kk in state) out = out (out == "" ? "" : "\t") kk "=" state[kk]
+  accum[k] = out
+}
+BEGIN {
+  FS = OFS = "\t"
+  committed = -1
+  if (journal_path != "") {
+    while ((getline line < journal_path) > 0) {
+      if (line == "") continue
+      # Structural validation — reject torn rows:
+      #   - must have >= 2 fields
+      #   - field 1 must be __offset=<digits>
+      #   - field 2 must be <key_field>=...
+      #   - every field must contain "="
+      n = split(line, flds, "\t")
+      if (n < 2) continue
+      if (index(flds[1], "__offset=") != 1) continue
+      off_str = substr(flds[1], 10)
+      if (off_str !~ /^[0-9]+$/) continue
+      if (index(flds[2], key_field "=") != 1) continue
+      ok = 1
+      for (i = 1; i <= n; i++) {
+        if (index(flds[i], "=") == 0) { ok = 0; break }
+      }
+      if (!ok) continue
+
+      o = off_str + 0
+      gk = substr(flds[2], length(key_field) + 2)
+      delete ts
+      for (i = 3; i <= n; i++) {
+        eq = index(flds[i], "=")
+        if (eq > 0) ts[substr(flds[i], 1, eq-1)] = substr(flds[i], eq+1)
+      }
+      out = ""
+      for (kk in ts) out = out (out == "" ? "" : "\t") kk "=" ts[kk]
+      accum[gk] = out
+      if (o > committed) committed = o
+    }
+    close(journal_path)
+  }
+}
+{
+  delete kv
+  __off = -1; group_val = ""; have_gk = 0
+  for (i = 1; i <= NF; i++) {
+    eq = index($i, "=")
+    if (eq > 0) {
+      name = substr($i, 1, eq-1); val = substr($i, eq+1)
+      kv[name] = val
+      if      (name == "__offset") __off = val + 0
+      else if (name == key_field)  { group_val = val; have_gk = 1 }
+    }
+  }
+  if (!have_gk) next
+  # At-least-once guard: skip records already journaled.
+  if (__off >= 0 && committed >= 0 && __off <= committed) next
+  load_state(group_val)
+  __USER_BODY__
+  save_state(group_val)
+  # NB: committed only advances inside emit(), not here. See note above.
+}
+'
+script=${script//__USER_BODY__/$body}
+exec awk -v key_field="$key" -v journal_path="$journal" "$script"

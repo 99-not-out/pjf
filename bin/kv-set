@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+# Set or update a kv-line field. Passes through non-kv fields unchanged.
+# Usage: kv-set <key>=<value>
+set -eu
+pair=${1:?usage: kv-set <key>=<value>}
+case "$pair" in
+  *=*) ;;
+  *) echo "kv-set: expected <key>=<value>, got: $pair" >&2; exit 1 ;;
+esac
+key=${pair%%=*}
+val=${pair#*=}
+exec awk -v k="$key" -v v="$val" '
+  BEGIN { FS = OFS = "\t" }
+  {
+    found = 0
+    for (i = 1; i <= NF; i++) {
+      eq = index($i, "=")
+      if (eq > 0 && substr($i, 1, eq-1) == k) {
+        $i = k "=" v; found = 1
+      }
+    }
+    if (!found) $(NF+1) = k "=" v
+    print; fflush()
+  }
+'

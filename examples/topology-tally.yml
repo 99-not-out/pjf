@@ -1,0 +1,8 @@
+# Running count per category, via generic reduce. The sink IS the journal —
+# on restart, the reduce op scans it for last-per-key and resumes the
+# consumer from the highest __offset.
+
+tally:
+  from: events.kfmt
+  reduce: category @{ state["count"] = (state["count"] + 0) + 1; emit() }
+  to: tallies.kfmt

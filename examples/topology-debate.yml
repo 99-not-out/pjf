@@ -1,0 +1,84 @@
+# Debate-Room topology.
+#
+# NOTE on the reducer pattern: each join-via-reduce emits on EVERY input
+# (not just on completion). That keeps the journal and the in-memory
+# committed offset in lockstep — a reducer that defers emit() would lose
+# buffered partial state across a crash. The downstream agent is
+# responsible for deduplicating (one verdict per id, one essay per id).
+
+optimist:
+  from: questions.kfmt
+  group: optimist
+  agent: examples/agents/perspective optimist
+  to: take_optimist.kfmt
+
+skeptic:
+  from: questions.kfmt
+  group: skeptic
+  agent: examples/agents/perspective skeptic
+  to: take_skeptic.kfmt
+
+historian:
+  from: questions.kfmt
+  group: historian
+  agent: examples/agents/perspective historian
+  to: take_historian.kfmt
+
+tag_opt:
+  from: take_optimist.kfmt
+  transform: '@kv["_side"]="opt"; kv_emit()'
+  to: takes_for_debate.kfmt
+
+tag_skep:
+  from: take_skeptic.kfmt
+  transform: '@kv["_side"]="skep"; kv_emit()'
+  to: takes_for_debate.kfmt
+
+# Emit on every input for durability. Downstream dedupes.
+pair_debate:
+  from: takes_for_debate.kfmt
+  reduce: id @{ if (kv["_side"] == "opt") state["opt_take"] = kv["take"]; if (kv["_side"] == "skep") state["skep_take"] = kv["take"]; state["question"] = kv["question"]; emit() }
+  to: debate_pairs.kfmt
+
+moderate:
+  from: debate_pairs.kfmt
+  agent: examples/agents/moderator
+  to: verdicts.kfmt
+
+tag_v:
+  from: verdicts.kfmt
+  transform: '@kv["_side"]="v"; kv_emit()'
+  to: vh_merged.kfmt
+
+tag_h:
+  from: take_historian.kfmt
+  transform: '@kv["_side"]="h"; kv_emit()'
+  to: vh_merged.kfmt
+
+# Same pattern: emit on every input.
+pair_vh:
+  from: vh_merged.kfmt
+  reduce: id @{ if (kv["_side"] == "v") state["verdict"] = kv["verdict"]; if (kv["_side"] == "h") state["hist_take"] = kv["take"]; state["question"] = kv["question"]; emit() }
+  to: vh_combined.kfmt
+
+essay:
+  from: vh_combined.kfmt
+  agent: examples/agents/essayist
+  to: drafts.kfmt
+
+judge:
+  from: drafts.kfmt
+  agent: examples/agents/judge
+  to: judged.kfmt
+
+publish:
+  from: judged.kfmt
+  group: publish
+  transform: '@if ((kv["quality"]+0) >= 7) { delete kv["reason"]; kv_emit() }'
+  to: published.kfmt
+
+shelve:
+  from: judged.kfmt
+  group: shelve
+  transform: '@if ((kv["quality"]+0) < 7) kv_emit()'
+  to: drafts_for_review.kfmt

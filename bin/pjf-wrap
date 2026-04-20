@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# Wrap each raw input line into a kv-line record: "<key>=<line>".
+# Literal TABs in the input are replaced with spaces (safety net).
+# Usage: pjf-wrap <key>
+set -eu
+key=${1:?usage: pjf-wrap <key>}
+exec awk -v k="$key" '
+  {
+    gsub(/\t/, " ")
+    printf "%s=%s\n", k, $0
+    fflush()
+  }
+'

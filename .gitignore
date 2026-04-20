@@ -1,0 +1,15 @@
+# Runtime data — recreated on demand by the scripts.
+/topics/
+/offsets/
+/state/
+
+# Local Claude Code settings (may contain secrets / absolute paths).
+/.claude/
+
+# OS / editor junk.
+.DS_Store
+*.swp
+*~
+
+# Demo log sink used by examples/demo-debate.sh.
+/tmp/pjf-*.log

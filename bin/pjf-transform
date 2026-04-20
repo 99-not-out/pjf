@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Apply an awk body per kv-line record. The body runs with:
+#   kv[name]    — parsed fields from the current record
+#   kv_emit()   — serialize kv[] back out as a kv-line
+#   $0, $1..NF, NR — normal awk access
+# The leading '@' on the body (e.g. from the DSL) is optional and stripped.
+#
+# Replaces the old `filter:` and `map:` ops — a predicate is just
+# `if (cond) kv_emit()`; a mutation is `kv["k"] = ...; kv_emit()`.
+set -eu
+body=${1:?usage: pjf-transform <awk-body>}
+body=${body#@}
+
+script='
+function kv_emit(   out, k) {
+  out = ""
+  for (k in kv) out = out (out == "" ? "" : "\t") k "=" kv[k]
+  print out
+  fflush()
+}
+BEGIN { FS = "\t" }
+{
+  delete kv
+  for (i = 1; i <= NF; i++) {
+    eq = index($i, "=")
+    if (eq > 0) kv[substr($i, 1, eq-1)] = substr($i, eq+1)
+  }
+  __USER_BODY__
+}
+'
+script=${script//__USER_BODY__/$body}
+exec awk "$script"

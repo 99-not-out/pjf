@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Rates draft essays 1-10. In mock mode, deterministic score by id so both
+# downstream routes (publish / shelve) fire in the demo.
+#
+# Crucially: we ask the LLM to reply with "quality=N reason=..." on ONE
+# LINE — which is much more reliable than asking for JSON.
+set -eu
+export PATH="$(dirname "$0"):$(dirname "$0")/../../bin:$PATH"
+LOG=${LOG:-/tmp/agent-judge.log}
+
+while IFS= read -r line; do
+  id=$(      printf '%s\n' "$line" | kv-get id)
+  question=$(printf '%s\n' "$line" | kv-get question)
+  draft=$(   printf '%s\n' "$line" | kv-get draft)
+  printf '[judge %s] scoring %s\n' "$(date +%H:%M:%S)" "$id" >>"$LOG"
+
+  if [ "${PJF_MOCK:-0}" = 1 ]; then
+    case "$id" in
+      q1) quality=9; reason="well-argued and clear" ;;
+      q2) quality=5; reason="shallow, needs more substance" ;;
+      *)  quality=7; reason="baseline" ;;
+    esac
+    it=0; ot=0
+  else
+    prompt="You are a strict editor. Rate this draft 1-10 for quality (clarity, substance, coherence).
+Reply with exactly one line in the format:
+  quality=<integer 1-10> reason=<one short sentence>
+Nothing else.
+
+Draft: $draft"
+
+    result=$(printf '%s' "$prompt" | _llm-call) \
+      || { echo "[judge] API fail on $id" >>"$LOG"; continue; }
+    text=$(printf '%s\n' "$result" | kv-get text)
+    # The LLM's reply is itself kv-formatted. Parse it by pretending it's
+    # a kv-line (replace spaces between k=v pairs with tabs first).
+    # Simple approach: find "quality=<digits>" and "reason=<rest>".
+    quality=$(printf '%s' "$text" | sed -n 's/.*quality=\([0-9]\{1,2\}\).*/\1/p' | head -n1)
+    reason=$( printf '%s' "$text" | sed -n 's/.*reason=\(.*\)$/\1/p' | head -n1)
+    quality=${quality:-5}
+    reason=${reason:-parse failure}
+    it=$(printf '%s\n' "$result" | kv-get tokens_in)
+    ot=$(printf '%s\n' "$result" | kv-get tokens_out)
+  fi
+
+  printf 'id=%s\tquestion=%s\tdraft=%s\tquality=%s\treason=%s\tagent=judge\ttokens_in=%s\ttokens_out=%s\n' \
+    "$id" "$(printf '%s' "$question" | kv-strip)" \
+    "$(printf '%s' "$draft" | kv-strip)" \
+    "$quality" "$(printf '%s' "$reason" | kv-strip)" "$it" "$ot"
+done

@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Emit just the value of <key> from each kv-line; produces raw lines.
+# Usage: pjf-unwrap <key>
+set -eu
+exec kv-get "$@"
